@@ -5,8 +5,11 @@ from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from slowapi import Limiter
+from slowapi.errors import RateLimitExceeded
 
 LOG_FILE = os.environ.get("LAYA_LOG_FILE", ".laya-serve.log")
 LOG_MAX_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -53,12 +56,27 @@ async def lifespan(app: FastAPI):
     router_instance = None
 
 
+def _get_client_ip(request: Request) -> str:
+    return request.headers.get("CF-Connecting-IP", request.client.host)
+
+
+limiter = Limiter(key_func=_get_client_ip)
+
 app = FastAPI(
     title="Laya",
     description="Classification, scoring, and detection powered by the Laya System 1 model.",
     version="0.1.0",
     lifespan=lifespan,
 )
+app.state.limiter = limiter
+
+
+@app.exception_handler(RateLimitExceeded)
+async def _rate_limit_handler(request: Request, exc: RateLimitExceeded):
+    return JSONResponse(
+        status_code=429,
+        content={"detail": "Rate limit exceeded. Try again shortly."},
+    )
 
 
 # -- Request / response models --
@@ -224,7 +242,8 @@ def health():
 
 
 @app.post("/classify", response_model=ClassifyResponse)
-def classify(req: ClassifyRequest):
+@limiter.limit("180/minute")
+def classify(request: Request, req: ClassifyRequest):
     t0 = time.perf_counter()
     trunc = _check_truncation(req.document)
     questions = {
@@ -251,7 +270,8 @@ def classify(req: ClassifyRequest):
 
 
 @app.post("/score", response_model=ScoreResponse)
-def score(req: ScoreRequest):
+@limiter.limit("180/minute")
+def score(request: Request, req: ScoreRequest):
     t0 = time.perf_counter()
     trunc = _check_truncation(req.document)
     questions = {
@@ -281,7 +301,8 @@ def score(req: ScoreRequest):
 
 
 @app.post("/detect", response_model=DetectResponse)
-def detect(req: DetectRequest):
+@limiter.limit("180/minute")
+def detect(request: Request, req: DetectRequest):
     t0 = time.perf_counter()
     trunc = _check_truncation(req.document)
     questions = {
