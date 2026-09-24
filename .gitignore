@@ -1,4 +1,5 @@
 .venv/
 .laya-serve.pid
 .laya-serve.log
+.laya-serve.log.*
 __pycache__/

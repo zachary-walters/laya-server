@@ -11,7 +11,7 @@ up: _ensure-venv
         echo "Starting server on http://localhost:{{port}} ..."; \
         LAYA_DEVICE=mps LAYA_PRELOAD=1 {{python}} -m uvicorn server:app \
             --host 0.0.0.0 --port {{port}} \
-            > .laya-serve.log 2>&1 & \
+            >> .laya-serve.log 2>&1 & \
         echo $! > {{pidfile}}; \
         echo "Server started (pid $!)"; \
         echo "Swagger UI: http://localhost:{{port}}/docs"; \
