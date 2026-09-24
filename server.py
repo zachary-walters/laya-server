@@ -30,17 +30,24 @@ def _setup_logging():
 
 
 router_instance = None
+tokenizer = None
+MODEL_MAX_LEN = 512
+HEAD_MAX_LEN = 192
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _setup_logging()
-    global router_instance
+    global router_instance, tokenizer, MODEL_MAX_LEN, HEAD_MAX_LEN
     from laya.router import Router
 
     device = os.environ.get("LAYA_DEVICE", "mps")
     preload = os.environ.get("LAYA_PRELOAD", "1") in ("1", "true", "yes")
     router_instance = Router(device=device, preload=preload)
+    agent = router_instance.load("english")
+    tokenizer = agent.tok
+    MODEL_MAX_LEN = agent.cfg.get("max_len", 512)
+    HEAD_MAX_LEN = agent.cfg.get("head_max_len", 192)
     yield
     router_instance.unload()
     router_instance = None
@@ -100,6 +107,8 @@ class ClassifyResponse(BaseModel):
     confidence: float = Field(..., description="Calibrated confidence in the top category (0-1).")
     act_probability: float = Field(..., description="Model's confidence that a human should act on this vs escalate (0-1).")
     scores: list[CategoryScore] = Field(..., description="All categories ranked by confidence.")
+    truncated: bool = Field(..., description="True if the document was truncated to fit the context window.")
+    warning: str | None = Field(None, description="Truncation warning message, if applicable.")
     elapsed_ms: float
 
 
@@ -138,6 +147,8 @@ class ScoreResponse(BaseModel):
     confidence: float = Field(..., description="Calibrated confidence (0-1).")
     act_probability: float = Field(..., description="Model's confidence that a human should act on this vs escalate (0-1).")
     distribution: list[float] = Field(..., description="Probability for each scale label, in order.")
+    truncated: bool = Field(..., description="True if the document was truncated to fit the context window.")
+    warning: str | None = Field(None, description="Truncation warning message, if applicable.")
     elapsed_ms: float
 
 
@@ -176,6 +187,8 @@ class DetectResponse(BaseModel):
     }]}}
 
     results: list[ProbeResult]
+    truncated: bool = Field(..., description="True if the document was truncated to fit the context window.")
+    warning: str | None = Field(None, description="Truncation warning message, if applicable.")
     elapsed_ms: float
 
 
@@ -183,6 +196,17 @@ class HealthResponse(BaseModel):
     status: str
     device: str
     uptime_s: float
+
+
+def _check_truncation(document: str) -> dict:
+    doc_tokens = len(tokenizer.encode(document))
+    doc_budget = MODEL_MAX_LEN - HEAD_MAX_LEN
+    if doc_tokens > doc_budget:
+        return {
+            "truncated": True,
+            "warning": "Document was truncated from %d to %d tokens. Results may miss information near the end." % (doc_tokens, doc_budget),
+        }
+    return {"truncated": False, "warning": None}
 
 
 _started_at = time.monotonic()
@@ -202,6 +226,7 @@ def health():
 @app.post("/classify", response_model=ClassifyResponse)
 def classify(req: ClassifyRequest):
     t0 = time.perf_counter()
+    trunc = _check_truncation(req.document)
     questions = {
         "result": {
             "type": "choice",
@@ -221,12 +246,14 @@ def classify(req: ClassifyRequest):
         act_probability=answer["action"]["act_probability"],
         scores=[CategoryScore(category=k, confidence=v) for k, v in scores],
         elapsed_ms=round((time.perf_counter() - t0) * 1000, 1),
+        **trunc,
     )
 
 
 @app.post("/score", response_model=ScoreResponse)
 def score(req: ScoreRequest):
     t0 = time.perf_counter()
+    trunc = _check_truncation(req.document)
     questions = {
         "result": {
             "type": "score",
@@ -249,12 +276,14 @@ def score(req: ScoreRequest):
         act_probability=answer["action"]["act_probability"],
         distribution=[probs[str(i)] for i in range(len(req.scale))],
         elapsed_ms=round((time.perf_counter() - t0) * 1000, 1),
+        **trunc,
     )
 
 
 @app.post("/detect", response_model=DetectResponse)
 def detect(req: DetectRequest):
     t0 = time.perf_counter()
+    trunc = _check_truncation(req.document)
     questions = {
         name: {"type": "noul", "instructions": instruction}
         for name, instruction in req.probes.items()
@@ -275,4 +304,5 @@ def detect(req: DetectRequest):
     return DetectResponse(
         results=results,
         elapsed_ms=round((time.perf_counter() - t0) * 1000, 1),
+        **trunc,
     )
