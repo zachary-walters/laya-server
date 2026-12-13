@@ -3,9 +3,8 @@ import os
 import time
 from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
-from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from slowapi import Limiter
@@ -33,24 +32,18 @@ def _setup_logging():
 
 
 router_instance = None
-tokenizer = None
-MODEL_MAX_LEN = 512
-HEAD_MAX_LEN = 192
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _setup_logging()
-    global router_instance, tokenizer, MODEL_MAX_LEN, HEAD_MAX_LEN
+    global router_instance
     from laya.router import Router
 
     device = os.environ.get("LAYA_DEVICE", "mps")
     preload = os.environ.get("LAYA_PRELOAD", "1") in ("1", "true", "yes")
     router_instance = Router(device=device, preload=preload)
-    agent = router_instance.load("english")
-    tokenizer = agent.tok
-    MODEL_MAX_LEN = agent.cfg.get("max_len", 512)
-    HEAD_MAX_LEN = agent.cfg.get("head_max_len", 192)
+    router_instance.load("english")
     yield
     router_instance.unload()
     router_instance = None
@@ -216,13 +209,15 @@ class HealthResponse(BaseModel):
     uptime_s: float
 
 
-def _check_truncation(document: str) -> dict:
-    doc_tokens = len(tokenizer.encode(document))
-    doc_budget = MODEL_MAX_LEN - HEAD_MAX_LEN
-    if doc_tokens > doc_budget:
+def _truncation(usage: dict) -> dict:
+    # The room left for the document depends on the question's own head (instructions and
+    # options), so only laya knows whether it cut the document; report what it did.
+    if usage["truncated"]:
+        total = usage["state_tokens"]
+        kept = total - usage["state_tokens_dropped"]
         return {
             "truncated": True,
-            "warning": "Document was truncated from %d to %d tokens. Results may miss information near the end." % (doc_tokens, doc_budget),
+            "warning": f"Document was truncated from {total} to {kept} tokens. Results may miss information near the end.",
         }
     return {"truncated": False, "warning": None}
 
@@ -245,7 +240,6 @@ def health():
 @limiter.limit("180/minute")
 def classify(request: Request, req: ClassifyRequest):
     t0 = time.perf_counter()
-    trunc = _check_truncation(req.document)
     questions = {
         "result": {
             "type": "choice",
@@ -265,7 +259,7 @@ def classify(request: Request, req: ClassifyRequest):
         act_probability=answer["action"]["act_probability"],
         scores=[CategoryScore(category=k, confidence=v) for k, v in scores],
         elapsed_ms=round((time.perf_counter() - t0) * 1000, 1),
-        **trunc,
+        **_truncation(raw["usage"]),
     )
 
 
@@ -273,7 +267,6 @@ def classify(request: Request, req: ClassifyRequest):
 @limiter.limit("180/minute")
 def score(request: Request, req: ScoreRequest):
     t0 = time.perf_counter()
-    trunc = _check_truncation(req.document)
     questions = {
         "result": {
             "type": "score",
@@ -296,7 +289,7 @@ def score(request: Request, req: ScoreRequest):
         act_probability=answer["action"]["act_probability"],
         distribution=[probs[str(i)] for i in range(len(req.scale))],
         elapsed_ms=round((time.perf_counter() - t0) * 1000, 1),
-        **trunc,
+        **_truncation(raw["usage"]),
     )
 
 
@@ -304,7 +297,6 @@ def score(request: Request, req: ScoreRequest):
 @limiter.limit("180/minute")
 def detect(request: Request, req: DetectRequest):
     t0 = time.perf_counter()
-    trunc = _check_truncation(req.document)
     questions = {
         name: {"type": "noul", "instructions": instruction}
         for name, instruction in req.probes.items()
@@ -325,5 +317,5 @@ def detect(request: Request, req: DetectRequest):
     return DetectResponse(
         results=results,
         elapsed_ms=round((time.perf_counter() - t0) * 1000, 1),
-        **trunc,
+        **_truncation(raw["usage"]),
     )

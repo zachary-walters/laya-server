@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A long document that uses ~80% of the 512-token context window (410/512 tokens)
+# A long document that uses ~75% of the 512-token context window (377/512 tokens) without being truncated
 
 curl -s localhost:1474/classify \
   -H 'Content-Type: application/json' \
