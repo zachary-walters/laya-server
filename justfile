@@ -45,9 +45,9 @@ logs:
 # Create venv and install dependencies
 _ensure-venv:
     @if [ ! -d {{venv}} ]; then \
-        echo "Creating venv and installing laya[serve]..."; \
+        echo "Creating venv and installing dependencies..."; \
         uv venv {{venv}} --python 3.13; \
-        uv pip install --python {{python}} "laya[serve]"; \
+        uv pip install --python {{python}} "laya[serve]==0.6.0" "slowapi==0.1.10"; \
     fi
 
 # Reinstall dependencies from scratch
